@@ -3,6 +3,7 @@ import { useState } from 'react';
 import AdminProtectedRoute from '../components/AdminProtectedRoute';
 import AddFoodModal from '../components/admin/AddFoodModal';
 import AddResourceModal from '../components/admin/AddResourceModal';
+import SystemHealth from '../components/admin/SystemHealth';
 
 export default function AdminDashboard() {
   const [showAddFoodModal, setShowAddFoodModal] = useState(false);
@@ -114,6 +115,11 @@ export default function AdminDashboard() {
                 </div>
               </button>
             </div>
+          </div>
+
+          {/* System Health */}
+          <div className="mb-8">
+            <SystemHealth />
           </div>
 
           {/* Recent Activity */}
