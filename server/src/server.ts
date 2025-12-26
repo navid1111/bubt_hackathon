@@ -43,6 +43,7 @@ async function getSystemInfo() {
 
 // ✅ Move middleware setup BEFORE metrics tracking
 app.use(express.json());
+
 app.use(express.urlencoded({ extended: true }));
 app.use(cors({
   origin: true,
