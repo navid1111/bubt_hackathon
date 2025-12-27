@@ -75,10 +75,81 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// ✅ Health endpoint BEFORE /api routes (so it gets tracked)
+// Helper to get queue stats
+import { imageQueue, aiQueue, auditQueue } from './config/queue';
+import prisma from './config/database';
+
+async function getQueueMetrics(queue: any, name: string) {
+  const [active, waiting, failed, completed] = await Promise.all([
+    queue.getActiveCount(),
+    queue.getWaitingCount(),
+    queue.getFailedCount(),
+    queue.getCompletedCount(),
+  ]);
+
+  // Calculate approximate latency from last 5 completed jobs
+  const completedJobs = await queue.getJobs(['completed'], 0, 4);
+  let totalLatency = 0;
+  let count = 0;
+  
+  for (const job of completedJobs) {
+    if (job.finishedOn && job.processedOn) {
+      totalLatency += (job.finishedOn - job.processedOn);
+      count++;
+    }
+  }
+  
+  const avgLatency = count > 0 ? Math.round(totalLatency / count) : 0;
+
+  return {
+    name,
+    active,
+    waiting,
+    failed,
+    completed,
+    latency: avgLatency
+  };
+}
+
+// ✅ Health endpoint providing structured system metrics
 app.get('/api/system-health', async (req: Request, res: Response) => {
-  const metrics = await getSystemInfo();
-  res.json(metrics);
+  try {
+    const memoryUsage = process.memoryUsage();
+    
+    // DB Ping
+    const dbStart = Date.now();
+    await prisma.$queryRaw`SELECT 1`;
+    const dbLatency = Date.now() - dbStart;
+
+    // Queue Metrics
+    const [imageMetrics, aiMetrics, auditMetrics] = await Promise.all([
+      getQueueMetrics(imageQueue, 'Image Processing'),
+      getQueueMetrics(aiQueue, 'AI Analysis'),
+      getQueueMetrics(auditQueue, 'Audits'),
+    ]);
+
+    res.json({
+      uptime: process.uptime(),
+      timestamp: Date.now(),
+      memory: {
+        rss: Math.round(memoryUsage.rss / 1024 / 1024),
+        heapUsed: Math.round(memoryUsage.heapUsed / 1024 / 1024),
+        heapTotal: Math.round(memoryUsage.heapTotal / 1024 / 1024),
+      },
+      db: {
+        status: 'connected',
+        latency: dbLatency,
+      },
+      queues: {
+        image: imageMetrics,
+        ai: aiMetrics,
+        audit: auditMetrics,
+      }
+    });
+  } catch (error) {
+    console.error('System health check failed:', error);
+    res.status(500).json({ error: 'Failed to fetch system health' });
+  }
 });
 
 // ✅ Metrics endpoint (typically accessed by Prometheus, not users)

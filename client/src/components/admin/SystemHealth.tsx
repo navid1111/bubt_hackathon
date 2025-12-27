@@ -1,40 +1,55 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Area,
-  AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
-  BarChart,
-  Bar,
-  Legend,
 } from 'recharts';
-import { Activity, Cpu, Database, Server } from 'lucide-react';
+import { Activity, Clock, Database, Server, AlertTriangle } from 'lucide-react';
 
-interface MetricValue {
-  value: number;
-  labels: Record<string, string>;
+interface QueueMetrics {
+  name: string;
+  active: number;
+  waiting: number;
+  failed: number;
+  completed: number;
+  latency: number;
 }
 
-interface Metric {
-  name: string;
-  help: string;
-  type: string;
-  values: MetricValue[];
-  aggregator: string;
+interface SystemMetrics {
+  uptime: number;
+  timestamp: number;
+  memory: {
+    rss: number;
+    heapUsed: number;
+    heapTotal: number;
+  };
+  db: {
+    status: string;
+    latency: number;
+  };
+  queues: {
+    image: QueueMetrics;
+    ai: QueueMetrics;
+    audit: QueueMetrics;
+  };
 }
 
 const SystemHealth: React.FC = () => {
-  const [metrics, setMetrics] = useState<Metric[]>([]);
+  const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [loading, setLoading] = useState(true);
-  const [history, setHistory] = useState<{ time: string; cpuUser: number; cpuSystem: number; memory: number }[]>([]);
+  const [latencyHistory, setLatencyHistory] = useState<any[]>([]);
 
   const fetchMetrics = async () => {
     try {
       const response = await fetch('http://localhost:3000/api/system-health');
-      const data: Metric[] = await response.json();
+      const data: SystemMetrics = await response.json();
       setMetrics(data);
       updateHistory(data);
       setLoading(false);
@@ -44,28 +59,16 @@ const SystemHealth: React.FC = () => {
     }
   };
 
-  const updateHistory = (newMetrics: Metric[]) => {
-    const findMetric = (name: string) => {
-      return newMetrics.find((m) => m.name === name || m.name === `nodejs_${name}`)?.values[0]?.value || 0;
-    };
-
-    const cpuUser = findMetric('process_cpu_user_seconds_total');
-    const cpuSystem = findMetric('process_cpu_system_seconds_total');
-    const memory = findMetric('nodejs_heap_size_used_bytes') || findMetric('process_resident_memory_bytes');
-    // Note: prom-client default metrics standard names. 
-    
-    // Convert memory to MB
-    const memoryMB = Math.round(memory / 1024 / 1024);
-
-    setHistory((prev) => {
-      const newData = {
+  const updateHistory = (data: SystemMetrics) => {
+    setLatencyHistory(prev => {
+      const newPoint = {
         time: new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        cpuUser,
-        cpuSystem,
-        memory: memoryMB,
+        'Image Latency': data.queues.image.latency,
+        'AI Latency': data.queues.ai.latency,
+        'Audit Latency': data.queues.audit.latency,
+        'DB Latency': data.db.latency,
       };
-      const newHistory = [...prev, newData];
-      // Keep last 20 data points
+      const newHistory = [...prev, newPoint];
       if (newHistory.length > 20) return newHistory.slice(newHistory.length - 20);
       return newHistory;
     });
@@ -77,22 +80,19 @@ const SystemHealth: React.FC = () => {
     return () => clearInterval(interval);
   }, []);
 
-  if (loading) {
-    return <div className="p-6 text-center text-gray-500 animate-pulse">Loading system health...</div>;
+  if (loading || !metrics) {
+    return (
+      <div className="p-6 text-center text-gray-500 animate-pulse">
+        Loading system health...
+      </div>
+    );
   }
 
-  // Extract current stats
-  const findMetricValue = (name: string) => {
-      return metrics.find((m) => m.name === name || m.name === `nodejs_${name}`)?.values[0]?.value || 0;
-  };
-
-  const currentMemory = findMetricValue('nodejs_heap_size_used_bytes');
-  const maxMemory = findMetricValue('nodejs_heap_size_total_bytes') || 1;
-  const memoryUsagePercent = Math.round((currentMemory / maxMemory) * 100);
-  
-  const eventLoopLag = findMetricValue('nodejs_eventloop_lag_mean_seconds');
-  
-  const activeHandles = findMetricValue('nodejs_active_handles_total');
+  const queueData = [
+    { name: 'Image', ...metrics.queues.image },
+    { name: 'AI', ...metrics.queues.ai },
+    { name: 'Audit', ...metrics.queues.audit },
+  ];
 
   return (
     <div className="space-y-6">
@@ -109,100 +109,122 @@ const SystemHealth: React.FC = () => {
           </div>
           <div>
             <p className="text-sm text-gray-500">Heap Usage</p>
-            <p className="text-xl font-bold text-gray-800">{Math.round(currentMemory / 1024 / 1024)} MB</p>
-            <p className="text-xs text-blue-600">{memoryUsagePercent}% of Heap</p>
+            <p className="text-xl font-bold text-gray-800">
+              {metrics.memory.heapUsed} MB
+            </p>
+            <p className="text-xs text-blue-600">
+              {Math.round((metrics.memory.heapUsed / metrics.memory.heapTotal) * 100)}% of Allocated
+            </p>
           </div>
         </div>
 
         <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex items-center gap-3">
           <div className="p-3 bg-purple-50 rounded-lg">
-            <Cpu className="w-6 h-6 text-purple-600" />
+            <Clock className="w-6 h-6 text-purple-600" />
           </div>
           <div>
-            <p className="text-sm text-gray-500">Event Loop Lag</p>
-            <p className="text-xl font-bold text-gray-800">{(eventLoopLag * 1000).toFixed(2)} ms</p>
-            <p className="text-xs text-purple-600">Mean Delay</p>
+            <p className="text-sm text-gray-500">Uptime</p>
+            <p className="text-xl font-bold text-gray-800">
+              {Math.floor(metrics.uptime / 60)} m {Math.floor(metrics.uptime % 60)} s
+            </p>
+            <p className="text-xs text-purple-600">Since last restart</p>
           </div>
         </div>
-        
-         <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex items-center gap-3">
+
+        <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex items-center gap-3">
           <div className="p-3 bg-amber-50 rounded-lg">
             <Database className="w-6 h-6 text-amber-600" />
           </div>
           <div>
-            <p className="text-sm text-gray-500">Active Handles</p>
-            <p className="text-xl font-bold text-gray-800">{activeHandles}</p>
-            <p className="text-xs text-amber-600">Open connections/files</p>
+            <p className="text-sm text-gray-500">Database</p>
+            <p className="text-xl font-bold text-gray-800">
+              {metrics.db.latency} ms
+            </p>
+            <p className={`text-xs ${metrics.db.status === 'connected' ? 'text-green-600' : 'text-red-500'}`}>
+              {metrics.db.status === 'connected' ? 'Connected' : 'Disconnected'}
+            </p>
           </div>
         </div>
-        
+
         <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex items-center gap-3">
-           <div className="p-3 bg-emerald-50 rounded-lg">
+          <div className="p-3 bg-emerald-50 rounded-lg">
             <Activity className="w-6 h-6 text-emerald-600" />
           </div>
           <div>
-            <p className="text-sm text-gray-500">Status</p>
-            <p className="text-xl font-bold text-emerald-600">Healthy</p>
-            <p className="text-xs text-gray-400">Up & Running</p>
+            <p className="text-sm text-gray-500">Total Jobs</p>
+            <p className="text-xl font-bold text-emerald-600">
+              {queueData.reduce((acc, q) => acc + q.completed + q.failed + q.waiting + q.active, 0)}
+            </p>
+            <p className="text-xs text-emerald-600 uppercase font-bold">
+               {queueData.reduce((acc, q) => acc + q.active, 0) > 0 ? 'Processing...' : 'Idle'}
+            </p>
           </div>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Memory History Chart */}
+        {/* Latency History Chart */}
         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4">Memory Usage History</h3>
+          <h3 className="text-lg font-semibold text-gray-800 mb-4">
+            Job & DB Latency (ms)
+          </h3>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={history}>
-                <defs>
-                  <linearGradient id="colorMemory" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#3B82F6" stopOpacity={0.8}/>
-                    <stop offset="95%" stopColor="#3B82F6" stopOpacity={0}/>
-                  </linearGradient>
-                </defs>
+              <LineChart data={latencyHistory}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
-                <XAxis dataKey="time" tick={{fontSize: 12, fill: '#6B7280'}} tickLine={false} axisLine={false} />
-                <YAxis tick={{fontSize: 12, fill: '#6B7280'}} tickLine={false} axisLine={false} unit=" MB" />
-                <Tooltip 
-                  contentStyle={{borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)'}} 
+                <XAxis dataKey="time" tick={{ fontSize: 12, fill: '#6B7280' }} tickLine={false} axisLine={false} />
+                <YAxis tick={{ fontSize: 12, fill: '#6B7280' }} tickLine={false} axisLine={false} />
+                <Tooltip
+                  contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
                 />
-                <Area 
-                  type="monotone" 
-                  dataKey="memory" 
-                  stroke="#3B82F6" 
-                  fillOpacity={1} 
-                  fill="url(#colorMemory)" 
-                  strokeWidth={2}
-                  name="Heap Used"
-                  animationDuration={500}
-                />
-              </AreaChart>
+                <Legend />
+                <Line type="monotone" dataKey="Image Latency" stroke="#3B82F6" strokeWidth={2} dot={false} />
+                <Line type="monotone" dataKey="AI Latency" stroke="#8B5CF6" strokeWidth={2} dot={false} />
+                <Line type="monotone" dataKey="DB Latency" stroke="#F59E0B" strokeWidth={2} dot={false} />
+              </LineChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        {/* CPU/Process Chart (simulated progression since these are counters) */}
-         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
-          <h3 className="text-lg font-semibold text-gray-800 mb-4">Metric Distribution</h3>
+        {/* Queue Status Chart */}
+        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+          <h3 className="text-lg font-semibold text-gray-800 mb-4">
+            Queue Job Status
+          </h3>
           <div className="h-64">
-             <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={metrics.filter(m => m.name.includes('active_handles') && m.values.length > 0 && m.name !== 'nodejs_active_handles_total')}>
-                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
-                   <XAxis dataKey="name" tick={{fontSize: 0}} axisLine={false} />
-                   <YAxis allowDecimals={false} tick={{fontSize: 12, fill: '#6B7280'}} tickLine={false} axisLine={false}/>
-                   <Tooltip 
-                      cursor={{fill: '#F3F4F6'}}
-                      contentStyle={{borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)'}}
-                   />
-                    <Legend />
-                   <Bar dataKey="values[0].value" name="Count" fill="#8B5CF6" radius={[4, 4, 0, 0]} />
-                </BarChart>
-             </ResponsiveContainer>
-              <p className="text-xs text-center text-gray-400 mt-2">Active Libuv Handles (Sockets, Servers, etc.)</p>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={queueData}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
+                <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#6B7280' }} axisLine={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#6B7280' }} tickLine={false} axisLine={false} />
+                <Tooltip
+                  cursor={{ fill: '#F3F4F6' }}
+                  contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
+                />
+                <Legend />
+                <Bar dataKey="active" stackId="a" fill="#3B82F6" name="Active" radius={[0, 0, 4, 4]} />
+                <Bar dataKey="waiting" stackId="a" fill="#F59E0B" name="Waiting" />
+                <Bar dataKey="failed" stackId="a" fill="#EF4444" name="Failed" />
+                <Bar dataKey="completed" stackId="a" fill="#10B981" name="Completed" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
           </div>
         </div>
       </div>
+       
+        {/* Failed Jobs Alert Area */}
+       {queueData.some(q => q.failed > 0) && (
+        <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-start gap-3">
+             <AlertTriangle className="w-5 h-5 text-red-600 mt-0.5" />
+             <div>
+                 <h4 className="font-semibold text-red-900">Failed Jobs Detected</h4>
+                 <p className="text-sm text-red-700 mt-1">
+                     There are failed jobs in the queues. 
+                     {queueData.filter(q => q.failed > 0).map(q => ` ${q.name}: ${q.failed}`).join(',')}
+                 </p>
+             </div>
+        </div>
+       )}
     </div>
   );
 };
